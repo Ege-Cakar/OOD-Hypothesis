@@ -9,9 +9,14 @@ def train(args):
     device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
     print(f"Using device: {device}")
     
-    # Load dataset
-    dataset = ProxyDataset(args.data_file)
-    dataloader = DataLoader(dataset, batch_size=args.batch_size, shuffle=True, collate_fn=collate_fn)
+    # Load datasets
+    dataset_train = ProxyDataset(args.data_file)
+    dataloader_train = DataLoader(dataset_train, batch_size=args.batch_size, shuffle=True, collate_fn=collate_fn)
+    
+    dataloader_test = None
+    if args.test_file:
+        dataset_test = ProxyDataset(args.test_file)
+        dataloader_test = DataLoader(dataset_test, batch_size=args.batch_size, shuffle=False, collate_fn=collate_fn)
     
     # Initialize model
     model = TransformerLM(
@@ -29,7 +34,7 @@ def train(args):
     for epoch in range(args.epochs):
         model.train()
         total_loss = 0
-        for i, (x, y) in enumerate(dataloader):
+        for i, (x, y) in enumerate(dataloader_train):
             x, y = x.to(device), y.to(device)
             
             optimizer.zero_grad()
@@ -45,8 +50,20 @@ def train(args):
             if i % args.log_interval == 0:
                 print(f"Epoch {epoch+1}/{args.epochs} | Step {i} | Loss: {loss.item():.4f}")
                 
-        avg_loss = total_loss / len(dataloader)
-        print(f"Epoch {epoch+1} completed | Average Loss: {avg_loss:.4f}")
+        avg_loss = total_loss / len(dataloader_train)
+        print(f"Epoch {epoch+1} completed | Train Loss: {avg_loss:.4f}")
+        
+        # Test validation loop
+        if dataloader_test is not None:
+            model.eval()
+            test_loss = 0
+            with torch.no_grad():
+                for x_test, y_test in dataloader_test:
+                    x_test, y_test = x_test.to(device), y_test.to(device)
+                    _, loss = model(x_test, targets=y_test)
+                    test_loss += loss.item()
+            avg_test_loss = test_loss / len(dataloader_test)
+            print(f"Epoch {epoch+1} test split | Validation Loss: {avg_test_loss:.4f}")
         
         # Save checkpoint
         os.makedirs(args.save_dir, exist_ok=True)
@@ -57,6 +74,7 @@ def train(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--data_file", type=str, default="../data/proxy_train.jsonl")
+    parser.add_argument("--test_file", type=str, default=None)
     parser.add_argument("--batch_size", type=int, default=64)
     parser.add_argument("--epochs", type=int, default=5)
     parser.add_argument("--learning_rate", type=float, default=1e-3)

@@ -4,20 +4,33 @@ set -e
 # Create directories
 mkdir -p data checkpoints
 
-echo "=== Generating Proxy Data ==="
-python3 src/data_gen.py --num_samples 1000 --seq_len 32 --output data/proxy_train.jsonl
+# Create virtual environment if it doesn't exist
+if [ ! -d ".venv" ]; then
+    echo "Creating virtual environment..."
+    python3 -m venv .venv
+    source .venv/bin/activate
+    pip install torch tqdm
+else
+    source .venv/bin/activate
+    # Make sure tqdm is installed
+    pip install tqdm torch
+fi
+
+echo "=== Generating Spin-Glass Data ==="
+python3 src/spin_gen.py --N 24 --num_train 10000 --num_test 1000 --output_train data/spin_train.jsonl --output_test data/spin_test.jsonl
 
 echo "=== Training Model ==="
 python3 src/train.py \
-    --data_file data/proxy_train.jsonl \
-    --batch_size 32 \
-    --epochs 2 \
+    --data_file data/spin_train.jsonl \
+    --test_file data/spin_test.jsonl \
+    --batch_size 64 \
+    --epochs 5 \
     --vocab_size 25 \
-    --d_model 64 \
-    --n_layers 2 \
-    --num_heads 2 \
+    --d_model 128 \
+    --n_layers 4 \
+    --num_heads 4 \
     --max_seq_len 64 \
-    --log_interval 10 \
+    --log_interval 50 \
     --save_dir checkpoints
 
 echo "=== Done! ==="
