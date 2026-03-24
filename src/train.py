@@ -1,7 +1,7 @@
 import os
 import torch
 from torch.utils.data import DataLoader
-from dataset import ProxyDataset, collate_fn
+from dataset import ProxyDataset, AutoregressiveSKDataset, collate_fn
 from model import TransformerLM
 import argparse
 
@@ -10,13 +10,21 @@ def train(args):
     print(f"Using device: {device}")
     
     # Load datasets
-    dataset_train = ProxyDataset(args.data_file)
-    dataloader_train = DataLoader(dataset_train, batch_size=args.batch_size, shuffle=True, collate_fn=collate_fn)
-    
-    dataloader_test = None
-    if args.test_file:
-        dataset_test = ProxyDataset(args.test_file)
+    if args.sorted_clusters_file:
+        prob_list = [float(x) for x in args.sk_prob.split(',')]
+        dataset_train = AutoregressiveSKDataset(args.sorted_clusters_file, prob_list, args.sk_method, args.train_samples, args.sk_beta, args.sk_b)
+        # Train / Test splitting explicitly on generations
+        dataset_test = AutoregressiveSKDataset(args.sorted_clusters_file, prob_list, args.sk_method, args.test_samples, args.sk_beta, args.sk_b)
+        
+        dataloader_train = DataLoader(dataset_train, batch_size=args.batch_size, shuffle=True, collate_fn=collate_fn)
         dataloader_test = DataLoader(dataset_test, batch_size=args.batch_size, shuffle=False, collate_fn=collate_fn)
+    else:
+        dataset_train = ProxyDataset(args.data_file)
+        dataloader_train = DataLoader(dataset_train, batch_size=args.batch_size, shuffle=True, collate_fn=collate_fn)
+        dataloader_test = None
+        if args.test_file:
+            dataset_test = ProxyDataset(args.test_file)
+            dataloader_test = DataLoader(dataset_test, batch_size=args.batch_size, shuffle=False, collate_fn=collate_fn)
     
     # Initialize model
     model = TransformerLM(
@@ -73,8 +81,18 @@ def train(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    # Path routing
     parser.add_argument("--data_file", type=str, default="../data/proxy_train.jsonl")
     parser.add_argument("--test_file", type=str, default=None)
+    
+    # New SK logic
+    parser.add_argument("--sorted_clusters_file", type=str, default=None)
+    parser.add_argument("--sk_prob", type=str, default="1.0")
+    parser.add_argument("--sk_method", type=str, default="gibbs")
+    parser.add_argument("--train_samples", type=int, default=10000)
+    parser.add_argument("--test_samples", type=int, default=1000)
+    parser.add_argument("--sk_beta", type=float, default=10.0)
+    parser.add_argument("--sk_b", type=float, default=0.1)
     parser.add_argument("--batch_size", type=int, default=64)
     parser.add_argument("--epochs", type=int, default=5)
     parser.add_argument("--learning_rate", type=float, default=1e-3)
