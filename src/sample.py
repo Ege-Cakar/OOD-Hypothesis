@@ -29,6 +29,29 @@ def generate(model, idx, max_new_tokens, temperature=1.0, top_k=None):
         
     return idx
 
+@torch.no_grad()
+def greedy_descent_to_minima(
+    S: torch.Tensor,
+    J: torch.Tensor,
+    b: float = 0.0,
+    max_steps: int = 128,
+    tol: float = 1e-12
+) -> torch.Tensor:
+    N = S.shape[1]
+    b_local = b / math.sqrt(N) if abs(b) > 0 else 0.0
+    S_cur = S.clone()
+    for _ in range(max_steps):
+        Hloc = S_cur @ J + b_local
+        dE = 2.0 * S_cur * Hloc
+        min_dE, idx = dE.min(dim=1)
+        mask = (min_dE < -tol)
+        if not mask.any():
+            break
+        rows = torch.nonzero(mask, as_tuple=False).squeeze(1)
+        cols = idx[rows]
+        S_cur[rows, cols] *= -1.0
+    return S_cur
+
 def main(args):
     device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
     print(f"Using device: {device}")
@@ -52,14 +75,25 @@ def main(args):
     model.eval()
     
     # Load global J to evaluate physical accuracy (energy)
-    J_path = "../data/J_matrix.pt"
+    root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    J_path = os.path.join(root_dir, "data/J_matrix.pt")
     if os.path.exists(J_path):
         J = torch.load(J_path, map_location=device)
     else:
         print("Warning: Fixed J not found, cannot calculate energy differences reliably.")
         J = None
-    
-    # We will sample these extremes of Temperature and Field
+        
+    # Check for Teacher Logs to do PD Evaluation
+    teacher_ml = None
+    if getattr(args, 'cluster_logs', None) and os.path.exists(args.cluster_logs):
+        import json, re
+        with open(args.cluster_logs, 'r') as f:
+            logs = json.load(f)
+        for line in logs:
+            m = re.search(r'Teacher m_l \(GEM/PD MLE\):\s+([0-9.]+)', line)
+            if m:
+                teacher_ml = float(m.group(1))
+                break
     betas = [5.5, 10.0, 14.5] # ~ Low vs High Beta (Hot vs Cold)
     bs = [0.05, 0.5, 0.95]    # ~ Low vs High Uniform Magnetic Field
     
@@ -104,6 +138,64 @@ def main(args):
                 print(f"   => Model Net Magnetization : {avg_mag:7.4f}")
                 print(f"   => Example Sample 1   : {valid_spins_list[0]}")
             print("-" * 60)
+            
+    # Evaluation of Poisson-Dirichlet on Teacher coordinates
+    if teacher_ml is not None:
+        print(f"\n=== Evaluating Poisson-Dirichlet Cluster Math (Teacher m_l = {teacher_ml:.4f}) ===")
+        print("Sampling 1000 configurations at Reference Teacher params (beta=10.0, b=0.1)...")
+        b_tok = tokenizer.encode_b(0.1)
+        beta_tok = tokenizer.encode_beta(10.0)
+        prompt = torch.tensor([[beta_tok, b_tok, tokenizer.bos_id]] * 1000, dtype=torch.long, device=device)
+        generated = generate(model, prompt, max_new_tokens=args.N, temperature=args.temperature)
+        
+        # Zero-temperature quench to group thermal noise into pure macroscopic clusters
+        S_raw_list = []
+        for i in range(1000):
+            seq = generated[i, 3:3+args.N].tolist()
+            try:
+                spins = [tokenizer.decode_token(t) for t in seq]
+                S_raw_list.append(spins)
+            except Exception:
+                pass
+                
+        cluster_counts = {}
+        if len(S_raw_list) > 0 and J is not None:
+            S_tensor = torch.tensor(S_raw_list, dtype=torch.float32, device=device)
+            # Quench the sequences directly into their mathematical basins
+            S_min = greedy_descent_to_minima(S_tensor, J, b=0.1)
+            
+            for i in range(len(S_min)):
+                seq = tuple(S_min[i].tolist())
+                cluster_counts[seq] = cluster_counts.get(seq, 0) + 1
+        else:
+            for i in range(1000):
+                seq = tuple(generated[i, 3:3+args.N].tolist())
+                cluster_counts[seq] = cluster_counts.get(seq, 0) + 1
+            
+        # Get probabilities of each cluster sorted descending
+        counts = sorted(list(cluster_counts.values()), reverse=True)
+        total = sum(counts)
+        probs = [c / total for c in counts]
+        
+        # Calculate Stick-Breaking V_i array
+        V_i = []
+        rem = 1.0
+        for p in probs[:-1]:
+            if rem > 1e-6:
+                V_i.append(p / rem)
+                rem -= p
+                
+        if len(V_i) > 0:
+            empirical_mean = sum(V_i) / len(V_i)
+            theoretical_mean = 1.0 - teacher_ml
+            print(f"Discovered {len(counts)} unique spin configurations (clusters) out of 1000 samples.")
+            print(f"Empirical E[V_i]: {empirical_mean:.4f} | Theoretical expected E[V_i]: {theoretical_mean:.4f}")
+            if abs(empirical_mean - theoretical_mean) < 0.2:
+                print("-> SUCCESS: Generated output effectively models the Poisson-Dirichlet target geometry!")
+            else:
+                print("-> FAILED: Model failed to converge onto the correct Phase-space hierarchy geometry.")
+        else:
+            print("-> FAILED: Model only memorized one configuration. PD math cannot be verified.")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
@@ -112,6 +204,7 @@ if __name__ == "__main__":
     parser.add_argument("--N", type=int, default=24)
     parser.add_argument("--num_samples", type=int, default=10)
     parser.add_argument("--temperature", type=float, default=1.0)
+    parser.add_argument("--cluster_logs", type=str, default=None)
     
     # Model architecture bounds
     parser.add_argument("--vocab_size", type=int, default=25)

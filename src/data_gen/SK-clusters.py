@@ -885,6 +885,12 @@ def main():  # Program entry point.
             J = broadcast_from_rank0(J)  # Broadcast J to all ranks.
         else:
             J = sample_sk_J(N, j0=j0, device=device, dtype=dtype)  # Sample J in single-process mode.
+            
+        if dist_ctx.is_root and t == 0:
+            out_dir = os.path.dirname(args.out) or "."
+            j_file = os.path.join(out_dir, "J_matrix.pt")
+            torch.save(J, j_file)
+            print(f"[INFO] Saved J matrix to {j_file}")
 
         E_local = sk_energy(S_local, J, b=b_field)  # Compute energies for local states including uniform field.
 

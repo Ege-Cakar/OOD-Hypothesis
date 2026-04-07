@@ -9,14 +9,15 @@ if [ ! -d ".venv" ]; then
     echo "Creating virtual environment..."
     python3 -m venv .venv
     source .venv/bin/activate
-    pip install torch tqdm matplotlib scipy
+    pip install torch tqdm matplotlib scipy wandb
 else
     source .venv/bin/activate
     # Make sure packages are installed
-    pip install tqdm torch matplotlib scipy
+    pip install tqdm torch matplotlib scipy wandb
 fi
 
-echo "=== Generating Spin-Glass Data ==="
+echo "=== Generating Global J Matrix and Teacher Constraints ==="
+rm -f data/J_matrix.pt
 python3 src/data_gen/SK-clusters.py \
     --N 24 --beta 10.0 --j0 1.0 --m_unsafe 1 \
     --h_values 0.0 \
@@ -28,22 +29,22 @@ python3 src/data_gen/SK-clusters.py \
     --device cpu \
     --out data/spin-glass-model-data.png
 
-python3 src/data_gen/SK-sort_clusters.py \
-    --input data/cluster_info_disorder_0.json \
-    --flag above_threshold \
-    --output data/sorted_clusters.json
+echo "=== Generating Continuous Phase Space Data (MCMC) ==="
+python3 src/spin_gen.py \
+    --N 24 --j0 1.0 \
+    --num_train 10000 --num_test 1000 \
+    --burn_in_sweeps 10000 \
+    --output_train data/spin_train.jsonl \
+    --output_test data/spin_test.jsonl \
+    --device cpu
 
 echo "=== Training Model ==="
 python3 src/train.py \
-    --sorted_clusters_file data/sorted_clusters.json \
-    --sk_prob 1.0 \
-    --sk_method gibbs \
-    --sk_beta 10.0 \
-    --sk_b 0.1 \
-    --train_samples 10000 \
-    --test_samples 1000 \
+    --data_file data/spin_train.jsonl \
+    --test_file data/spin_test.jsonl \
+    --cluster_logs data/spin-glass-model-data.png.logs.json \
     --batch_size 64 \
-    --epochs 5 \
+    --epochs 50 \
     --vocab_size 25 \
     --d_model 128 \
     --n_layers 4 \

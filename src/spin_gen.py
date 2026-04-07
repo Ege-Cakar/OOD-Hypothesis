@@ -27,7 +27,12 @@ def run_mcmc_vectorized(J, betas, bs, num_samples, N, burn_in_sweeps=100, device
     rows = torch.arange(num_samples, device=device)
     
     # Total steps = N * burn_in_sweeps
-    for _ in tqdm(range(burn_in_sweeps), desc="MCMC Sweeps"):
+    for step in tqdm(range(burn_in_sweeps), desc="MCMC Sweeps"):
+        # Simulated Annealing: Cool down over the first 50% of sweeps, thermalize the rest
+        progress = step / max(1, burn_in_sweeps // 2)
+        anneal_factor = min(1.0, progress)
+        current_betas = betas.squeeze(1) * anneal_factor
+        
         for _ in range(N):
             # Select random spin to flip per chain
             cols = torch.randint(0, N, (num_samples,), device=device)
@@ -43,7 +48,7 @@ def run_mcmc_vectorized(J, betas, bs, num_samples, N, burn_in_sweeps=100, device
             dE = 2.0 * S[rows, cols] * field
             
             # Metropolis acceptance probability
-            log_accept = -betas.squeeze(1) * dE
+            log_accept = -current_betas * dE
             accept = torch.log(torch.rand(num_samples, device=device)) < log_accept
             
             # Perform flip for accepted proposals
@@ -69,7 +74,7 @@ def generate_datasets(args):
     print(f"Sampling {total_samples} configurations in parallel on {device}...")
 
     # 2. Sample continuous variables
-    # beta in [5, 15)
+    # beta in [5, 15) -- making the full domain In-Distribution!
     betas = torch.rand((total_samples, 1), device=device, dtype=torch.float32) * 10.0 + 5.0
     # b in [0, 1)
     bs = torch.rand((total_samples, 1), device=device, dtype=torch.float32)
